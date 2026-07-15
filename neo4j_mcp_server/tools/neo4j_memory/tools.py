@@ -201,20 +201,28 @@ def _validate_checksum(node_type: str, properties: Dict[str, Any]) -> Dict[str, 
 
 neo4j_graph = Neo4jGraphService()
 
+_PRIMITIVE_TYPES = (str, int, float, bool, type(None))
+
 def _flatten_complex_properties(props):
     """
-    Flatten complex properties (tuples, lists, dicts) to JSON strings
-    for Neo4j compatibility
+    Flatten complex properties to Neo4j-compatible values.
+
+    Neo4j natively supports primitives and homogeneous arrays of primitives,
+    so those pass through unchanged (as lists, for tuples too). Only dicts
+    and lists/tuples containing non-primitives (dicts, mixed types, nested
+    structures) get JSON-stringified, since Neo4j cannot store those forms.
     """
     import json
-    
+
     flat_props = {}
     for k, v in props.items():
         if isinstance(v, (tuple, list)):
-            # Convert tuples and lists to JSON strings
-            flat_props[k] = json.dumps(v)
+            if all(isinstance(x, _PRIMITIVE_TYPES) for x in v):
+                flat_props[k] = list(v)
+            else:
+                flat_props[k] = json.dumps(v)
         elif isinstance(v, dict):
-            # Convert dicts to JSON strings
+            # Neo4j cannot store maps as node/relationship properties at all
             flat_props[k] = json.dumps(v)
         elif v is None:
             # Skip None values
@@ -539,21 +547,21 @@ def register_tools(mcp):
                 }
             
             # Flatten complex properties
-            flattened_props = neo4j_graph._flatten_complex_properties(properties)
-            
+            flattened_props = _flatten_complex_properties(properties)
+
             # Create the node
             query = (
                 f"CREATE (n:{node_type} $props) "
                 "RETURN n { .* } as node"
             )
-            
+
             result = await neo4j_graph.execute_query(
                 query,
                 {"props": flattened_props}
             )
-            
+
             # Unflatten for response
-            unflattened = neo4j_graph._unflatten_complex_properties(result[0]["node"])
+            unflattened = _unflatten_complex_properties(result[0]["node"])
             
             return {
                 "success": True,
@@ -914,27 +922,27 @@ def register_tools(mcp):
         """
         try:
             # Flatten properties for matching
-            flattened_props = neo4j_graph._flatten_complex_properties(properties)
-            
+            flattened_props = _flatten_complex_properties(properties)
+
             # Build property match conditions
             props_match = " AND ".join([f"n.{k} = ${k}" for k in flattened_props.keys()])
-            
+
             query = (
                 f"MATCH (n:{node_type}) "
                 f"WHERE {props_match} "
                 "RETURN n { .* } as node"
             )
-            
+
             result = await neo4j_graph.execute_query(query, flattened_props)
-            
+
             if not result:
                 return {
                     "success": False,
                     "error": f"No {node_type} node found with the specified properties"
                 }
-            
+
             # Unflatten for response
-            unflattened = neo4j_graph._unflatten_complex_properties(result[0]["node"])
+            unflattened = _unflatten_complex_properties(result[0]["node"])
             
             return {
                 "success": True,
@@ -1022,7 +1030,7 @@ def register_tools(mcp):
             # Process results
             processed_results = []
             for item in result:
-                node_data = neo4j_graph._unflatten_complex_properties(item["node"])
+                node_data = _unflatten_complex_properties(item["node"])
                 node_type = item["type"][0]  # Get first label as the node type
                 
                 processed_results.append({
@@ -1363,11 +1371,11 @@ def register_tools(mcp):
         """
         try:
             # Flatten properties for matching
-            flattened_props = neo4j_graph._flatten_complex_properties(properties)
-            
+            flattened_props = _flatten_complex_properties(properties)
+
             # Build property match conditions
             props_match = " AND ".join([f"n.{k} = ${k}" for k in flattened_props.keys()])
-            
+
             # Build relationship filter if specified
             rel_filter = ""
             if relationship_types and len(relationship_types) > 0:
@@ -1412,11 +1420,11 @@ def register_tools(mcp):
             if "nodes" in result[0] and "relationships" in result[0]:
                 # APOC result format
                 for node in result[0]["nodes"]:
-                    node_data = neo4j_graph._unflatten_complex_properties(node)
+                    node_data = _unflatten_complex_properties(node)
                     nodes.append(node_data)
-                
+
                 for rel in result[0]["relationships"]:
-                    rel_data = neo4j_graph._unflatten_complex_properties(rel)
+                    rel_data = _unflatten_complex_properties(rel)
                     relationships.append(rel_data)
             else:
                 # Standard Cypher result format
@@ -1482,7 +1490,7 @@ def register_tools(mcp):
             # Process and unflatten results
             nodes = []
             for item in result:
-                node_data = neo4j_graph._unflatten_complex_properties(item["node"])
+                node_data = _unflatten_complex_properties(item["node"])
                 nodes.append(node_data)
             
             return {
